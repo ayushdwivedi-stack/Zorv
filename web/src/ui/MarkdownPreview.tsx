@@ -107,7 +107,19 @@ export function MarkdownPreview({ text }: { text: string }) {
     if (/^[-*]\s+/.test(line)) {
       const items: ReactNode[] = [];
       while (i < lines.length && /^[-*]\s+/.test(lines[i])) {
-        items.push(<li key={items.length}>{renderInline(lines[i].replace(/^[-*]\s+/, ''))}</li>);
+        const rawItem = lines[i].replace(/^[-*]\s+/, '');
+        const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(rawItem);
+        if (taskMatch) {
+          const checked = taskMatch[1].toLowerCase() === 'x';
+          items.push(
+            <li key={items.length} className="task-list-item">
+              <input type="checkbox" checked={checked} disabled readOnly aria-label={taskMatch[2]} />
+              <span>{renderInline(taskMatch[2])}</span>
+            </li>,
+          );
+        } else {
+          items.push(<li key={items.length}>{renderInline(rawItem)}</li>);
+        }
         i += 1;
       }
       blocks.push(<ul key={key++}>{items}</ul>);
