@@ -27,12 +27,12 @@ type InboundMessage = JoinRoomMessage | SignalMessage;
 
 const PORT = Number.parseInt(process.env.PORT ?? '8080', 10) || 8080;
 const HEARTBEAT_INTERVAL_MS = 30_000;
-const MAX_PAYLOAD_BYTES = 64 * 1024;
 const MAX_ID_LENGTH = 128;
 const parsePositiveInt = (raw: string | undefined, fallback: number): number => {
   const n = Number.parseInt(raw ?? '', 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
+const MAX_PAYLOAD_BYTES = parsePositiveInt(process.env.MAX_MESSAGE_BYTES, 64 * 1024);
 const RATE_LIMIT_WINDOW_MS = parsePositiveInt(process.env.RATE_LIMIT_WINDOW_MS, 10_000);
 const RATE_LIMIT_MAX_MSGS = parsePositiveInt(process.env.RATE_LIMIT_MAX_MSGS, 60);
 const RATE_LIMIT_IP_MAX_MSGS = parsePositiveInt(
