@@ -7,12 +7,14 @@ export interface RedisMultiLike {
 }
 
 export interface RedisClientLike {
+  ping?(): Promise<string>;
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<unknown>;
   del(...keys: string[]): Promise<unknown>;
   rpush(key: string, ...values: string[]): Promise<number>;
   lrange(key: string, start: number, stop: number): Promise<string[]>;
   multi?(): RedisMultiLike;
+  eval?(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
   scan?(
     cursor: string,
     matchToken: 'MATCH',
@@ -22,6 +24,35 @@ export interface RedisClientLike {
   ): Promise<[cursor: string, keys: string[]]>;
 }
 
+// These operations must observe the list and its base together, even during a prune.
+const APPEND_DELTA = `
+  local base = tonumber(redis.call('GET', KEYS[2]) or '0')
+  return base + redis.call('RPUSH', KEYS[1], ARGV[1])
+`;
+
+const READ_DELTAS = `
+  local base = tonumber(redis.call('GET', KEYS[2]) or '0')
+  return redis.call('LRANGE', KEYS[1], math.max(0, tonumber(ARGV[1]) - base), -1)
+`;
+
+const SAVE_SNAPSHOT = `
+  redis.call('INCRBY', KEYS[2], redis.call('LLEN', KEYS[1]))
+  redis.call('SET', KEYS[3], ARGV[1])
+  redis.call('DEL', KEYS[1])
+  return 1
+`;
+
+// The first stored delta has sequence base + 1. Trim and advance the base atomically
+// so overlapping prunes cannot remove the same prefix twice.
+const PRUNE_DELTAS = `
+  local base = tonumber(redis.call('GET', KEYS[2]) or '0')
+  local count = math.min(tonumber(ARGV[1]) - base - 1, redis.call('LLEN', KEYS[1]))
+  if count <= 0 then return 0 end
+  redis.call('LTRIM', KEYS[1], count, -1)
+  redis.call('INCRBY', KEYS[2], count)
+  return count
+`;
+
 export class RedisPersistenceAdapter implements PersistenceAdapter {
   private readonly client: RedisClientLike;
   private readonly prefix: string;
@@ -29,6 +60,18 @@ export class RedisPersistenceAdapter implements PersistenceAdapter {
   constructor(client: RedisClientLike, prefix = 'zorv') {
     this.client = client;
     this.prefix = prefix;
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      if (this.client.ping) {
+        return (await this.client.ping()) === 'PONG';
+      }
+      await this.client.get(`${this.prefix}:health`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private snapKey(roomId: string): string {
@@ -62,6 +105,12 @@ export class RedisPersistenceAdapter implements PersistenceAdapter {
 
   async saveSnapshot(roomId: string, snapshot: Uint8Array): Promise<void> {
     const b64 = Buffer.from(snapshot).toString('base64');
+    if (this.client.eval) {
+      await this.client.eval(
+        SAVE_SNAPSHOT, 3, this.deltasKey(roomId), this.seqBaseKey(roomId), this.snapKey(roomId), b64,
+      );
+      return;
+    }
     const prevBase = await this.readSeqBase(roomId);
     const existing = await this.client.lrange(this.deltasKey(roomId), 0, -1);
     const nextBase = prevBase + existing.length;
@@ -81,6 +130,11 @@ export class RedisPersistenceAdapter implements PersistenceAdapter {
 
   async appendDelta(roomId: string, delta: Uint8Array): Promise<number> {
     const b64 = Buffer.from(delta).toString('base64');
+    if (this.client.eval) {
+      return Number(await this.client.eval(
+        APPEND_DELTA, 2, this.deltasKey(roomId), this.seqBaseKey(roomId), b64,
+      ));
+    }
     const [base, len] = await Promise.all([
       this.readSeqBase(roomId),
       this.client.rpush(this.deltasKey(roomId), b64),
@@ -88,10 +142,26 @@ export class RedisPersistenceAdapter implements PersistenceAdapter {
     return base + len;
   }
 
+  async pruneDeltas(roomId: string, beforeSeq: number): Promise<number> {
+    if (!this.client.eval) {
+      throw new Error('Redis pruneDeltas requires EVAL support');
+    }
+    const removed = await this.client.eval(
+      PRUNE_DELTAS, 2, this.deltasKey(roomId), this.seqBaseKey(roomId), String(beforeSeq),
+    );
+    return Number(removed);
+  }
+
   async getDeltasSince(roomId: string, seq = 0): Promise<Uint8Array[]> {
-    const base = await this.readSeqBase(roomId);
-    const start = Math.max(0, seq - base);
-    const items = await this.client.lrange(this.deltasKey(roomId), start, -1);
+    let items: string[];
+    if (this.client.eval) {
+      items = await this.client.eval(
+        READ_DELTAS, 2, this.deltasKey(roomId), this.seqBaseKey(roomId), String(seq),
+      ) as string[];
+    } else {
+      const base = await this.readSeqBase(roomId);
+      items = await this.client.lrange(this.deltasKey(roomId), Math.max(0, seq - base), -1);
+    }
     return items.map((b64) => new Uint8Array(Buffer.from(b64, 'base64')));
   }
 

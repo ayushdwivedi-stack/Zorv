@@ -48,6 +48,34 @@ test('parseMarkdown handles inline styles', () => {
   ]);
 });
 
+test('parseMarkdown keeps empty quote markers inside blockquotes', () => {
+  assert.deepEqual(parseMarkdown('>'), [
+    { type: 'blockquote', content: [{ type: 'break' }] },
+  ]);
+  assert.deepEqual(parseMarkdown('> First line\n>\n> Third line'), [
+    {
+      type: 'blockquote',
+      content: [
+        { type: 'text', text: 'First line' },
+        { type: 'break' },
+        { type: 'break' },
+        { type: 'text', text: 'Third line' },
+      ],
+    },
+  ]);
+  assert.deepEqual(parseMarkdown('> First line\r\n>\r\n> Third line'), [
+    {
+      type: 'blockquote',
+      content: [
+        { type: 'text', text: 'First line' },
+        { type: 'break' },
+        { type: 'break' },
+        { type: 'text', text: 'Third line' },
+      ],
+    },
+  ]);
+});
+
 test('parseMarkdown keeps safe links and turns unsafe ones into text', () => {
   assert.deepEqual(parseMarkdown('[ok](https://example.com)')[0].content, [
     { type: 'link', text: 'ok', href: 'https://example.com' },

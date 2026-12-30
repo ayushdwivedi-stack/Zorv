@@ -1,11 +1,13 @@
+import { selectionPublisher } from '../dist/selection.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Transaction } from '@codemirror/state';
 import {
   computeMinimalDiff,
   remoteCursorsField,
   remoteSyncAnnotation,
   setRemoteCursorsEffect,
+  zorvCollab,
   type LocalTextChange,
 } from '../dist/index.js';
 
@@ -133,4 +135,54 @@ test('remoteSyncAnnotation distinguishes remote sync from local edits', () => {
   state = remoteTr.state;
   assert.equal(Boolean(remoteTr.annotation(remoteSyncAnnotation)), true);
   assert.equal(state.doc.toString(), '>> hello!');
+});
+
+test('remoteSyncAnnotation transactions are excluded from local undo history', () => {
+  let state = EditorState.create({
+    doc: 'hello',
+    extensions: [zorvCollab({ applyLocalChanges: () => {} })],
+  });
+
+  // Remote peer edit annotated with remoteSyncAnnotation must have addToHistory=false.
+  const remoteTr = state.update({
+    changes: { from: 5, to: 5, insert: ' world' },
+    annotations: remoteSyncAnnotation.of(true),
+  });
+  assert.equal(remoteTr.annotation(Transaction.addToHistory), false);
+  state = remoteTr.state;
+  assert.equal(state.doc.toString(), 'hello world');
+
+  // Local edit must remain eligible for undo history (addToHistory not false).
+  const localTr = state.update({
+    changes: { from: 11, to: 11, insert: '!' },
+  });
+  assert.notEqual(localTr.annotation(Transaction.addToHistory), false);
+  state = localTr.state;
+  assert.equal(state.doc.toString(), 'hello world!');
+});
+
+test('selection updates wait for a quiet period and keep the latest direction', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent: number[][] = [];
+  const publisher = selectionPublisher((a, h) => sent.push([a, h]), 50);
+  publisher.send(1, 3);
+  t.mock.timers.tick(40);
+  publisher.send(5, 2);
+  t.mock.timers.tick(49);
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(sent, [[5, 2]]);
+});
+
+test('destroying one editor cancels only its own pending selection', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent: number[] = [];
+  const publish = (_anchor: number, head: number) => sent.push(head);
+  const a = selectionPublisher(publish, 10);
+  const b = selectionPublisher(publish, 10);
+  a.send(1, 1);
+  b.send(2, 2);
+  a.destroy();
+  t.mock.timers.tick(10);
+  assert.deepEqual(sent, [2]);
 });

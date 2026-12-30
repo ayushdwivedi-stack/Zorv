@@ -26,6 +26,7 @@ timeout-*
 # Node / Vite / TypeScript
 node_modules/
 dist/
+.test-dist/
 .vite/
 *.tsbuildinfo
 npm-debug.log*
